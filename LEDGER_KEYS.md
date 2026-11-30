@@ -2,14 +2,22 @@
 
 These are the public Ed25519 keys Vottun uses to sign AI Ledger receipts. Publishing them here, in a public repository with its own history, gives anyone checking a receipt a second source for the keys that does not depend on Vottun's servers.
 
-They are public keys: they can only check signatures, not make them. The private keys never leave the Vottun backend.
+They are public keys: they can only check signatures, not make them. The private emitter key never leaves the Vottun backend. Since 2026-11-30 the log key lives in AWS KMS: its private key never leaves KMS.
 
 ## Keys in use
 
 | key_id | Kind | Signs | Algorithm | Public key (raw, hex) | Valid from (UTC) | Status |
 | --- | --- | --- | --- | --- | --- | --- |
 | `d636d8a4f1749c3b` | emitter | every event | Ed25519 | `61a0d7fbd084e0d9f4dfca5ec4c5805b8d1f4d894bdf375ca495c7f5ba8175a0` | 2026-11-17 15:14:04 | active |
-| `fd91122e3045056e` | log | every checkpoint | Ed25519 | `5b83ecd4e8504c310f9211fbc194f811a172efc6435ad0fbc45db439c5c70f33` | 2026-11-17 15:16:45 | active |
+| `51d5285c836b225b` | log | every checkpoint | Ed25519 (AWS KMS) | `6865516a09979b8cdc94daa04ad67ce9fd53899518f3b1fccbfd792d448fd44a` | 2026-11-30 14:57:42 | active |
+
+## Retired keys
+
+No longer used to sign, kept here so receipts signed with them can still be checked.
+
+| key_id | Kind | Signs | Algorithm | Public key (raw, hex) | Valid from (UTC) | Retired (UTC) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `fd91122e3045056e` | log | every checkpoint | Ed25519 | `5b83ecd4e8504c310f9211fbc194f811a172efc6435ad0fbc45db439c5c70f33` | 2026-11-17 15:16:45 | 2026-11-30 14:57:42 |
 
 The `key_id` is the first 16 hex characters of the SHA-256 of the raw 32-byte public key, so you can recompute it yourself.
 
@@ -33,10 +41,11 @@ pip install "git+https://github.com/vottunio/ai-compliance.git@<tag-or-commit-sh
 `<tag-or-commit-sha>` is a release tag (when releases are tagged) or the full 40-character commit sha of the
 version you checked.
 
-Then pass both key ids as trusted keys:
+Then pass the key ids as trusted keys. A receipt is signed by one emitter key and one log key; passing every key
+listed here (in use and retired) checks receipts from any date:
 
 ```bash
-vottun-ledger verify receipt.json --trusted-key d636d8a4f1749c3b --trusted-key fd91122e3045056e
+vottun-ledger verify receipt.json --trusted-key d636d8a4f1749c3b --trusted-key 51d5285c836b225b --trusted-key fd91122e3045056e
 ```
 
 If the `vottun-ledger` command is not on your PATH, run `python -m vottun_compliance.ledger.cli` with the same arguments.
