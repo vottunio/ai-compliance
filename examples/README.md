@@ -9,6 +9,7 @@ Quick runnable scripts for the Vottun AI Compliance SDKs.
 - `langchain_integration.ipynb` (LangChain integration example)
 - `crewai_autogen_example.py` (CrewAI / AutoGen example)
 - `langgraph_verify_before_publish.py` (LangGraph compliance gating example)
+- `ledger-agents/README.md` (AI Ledger integrations with the OpenAI Agents SDK, the Claude Agent SDK and LangChain)
 
 ## Quick run
 
