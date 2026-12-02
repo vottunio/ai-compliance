@@ -77,7 +77,15 @@ export type MerkleLogAnchorProof = {
   on_chain_root_tx_hash?: string | null;
 };
 
-export type AnchorProof = BlockchainAnchorProof | MerkleLogAnchorProof;
+/** Private anchor: the certificate is a `content.certified` event of the AI Ledger (log of the aicompliance activation). */
+export type LedgerAnchorProof = {
+  type: "ledger";
+  log_ref: string;
+  event_id: string;
+  leaf_index: number;
+};
+
+export type AnchorProof = BlockchainAnchorProof | MerkleLogAnchorProof | LedgerAnchorProof;
 
 export type VottunVerifyResponse = {
   cert_id: string;

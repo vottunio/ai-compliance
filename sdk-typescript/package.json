@@ -1,7 +1,7 @@
 {
   "name": "@vottunio/ai-compliance",
-  "version": "0.2.1",
-  "description": "TypeScript SDK for Vottun AI Compliance (EU AI Act Art. 50)",
+  "version": "0.4.0",
+  "description": "TypeScript SDK for Vottun AI Compliance (EU AI Act Art. 50) and the AI Ledger capture SDK",
   "license": "MIT",
   "type": "module",
   "main": "dist/index.js",
@@ -9,19 +9,47 @@
   "exports": {
     ".": "./dist/index.js"
   },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "prepublishOnly": "npm run build"
+    "test": "tsc -p tsconfig.test.json && node --test build/tests/ledger.test.js build/tests/ledgerIntegrations.test.js",
+    "clean": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\"",
+    "prepublishOnly": "npm run clean && npm run build"
   },
   "peerDependencies": {
-    "@coinbase/x402": ">=0.0.1"
+    "@coinbase/x402": ">=0.0.1",
+    "better-sqlite3": "^11.0.0 || ^12.0.0 || ^13.0.0",
+    "@openai/agents": ">=0.22.0 <1",
+    "@anthropic-ai/claude-agent-sdk": ">=0.3.328 <1",
+    "@langchain/core": ">=1.0.0"
   },
   "peerDependenciesMeta": {
     "@coinbase/x402": {
       "optional": true
+    },
+    "better-sqlite3": {
+      "optional": true
+    },
+    "@openai/agents": {
+      "optional": true
+    },
+    "@anthropic-ai/claude-agent-sdk": {
+      "optional": true
+    },
+    "@langchain/core": {
+      "optional": true
     }
   },
   "devDependencies": {
+    "@types/node": "^18.19.130",
+    "better-sqlite3": "^11.0.0 || ^12.0.0 || ^13.0.0",
     "typescript": "^5.0.0"
   }
 }
