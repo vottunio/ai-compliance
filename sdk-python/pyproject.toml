@@ -4,13 +4,23 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vottun-compliance"
-version = "0.1.0"
+version = "0.3.2"
 description = "Python SDK for Vottun AI Compliance (EU AI Act Art. 50)"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
 dependencies = ["httpx", "cryptography>=42"]
 authors = [{ name = "Vottun" }]
+
+# Framework integrations of the AI Ledger (vottun_compliance.ledger.integrations). The frameworks need Python 3.10+,
+# so on Python 3.9 these extras install nothing. Floors: the versions whose documentation the integrations were
+# checked against on 2026-11-19 (examples/ledger-agents/README.md); for langchain-core, the 1.x line. Ceilings: the
+# 0.x frameworks stay below 1.0 (`<1`): minor releases are allowed so the extra never pins an agent to an old
+# framework, and the integrations use only each framework's documented hook interface; a 1.0 is checked first.
+[project.optional-dependencies]
+openai-agents = ['openai-agents>=0.25.0,<1; python_version >= "3.10"']
+claude-agent = ['claude-agent-sdk>=0.2.185,<1; python_version >= "3.10"']
+langchain = ['langchain-core>=1.0.0; python_version >= "3.10"']
 
 [project.scripts]
 vottun-ledger = "vottun_compliance.ledger.cli:main"

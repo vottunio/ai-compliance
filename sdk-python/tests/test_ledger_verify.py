@@ -191,11 +191,11 @@ def test_without_trusted_keys_is_not_checked():
     assert step.status == "not_checked" and "Vottun" in step.detail
 
 
-def test_anchor_is_never_reported_as_checked():
+def test_malformed_anchor_is_a_format_failure():
     r = fresh()
-    r["anchor"] = {"batch_id": 1}
-    step = next(s for s in verify_receipt(r, rpc_url="http://example.invalid").steps if s.name == "anchor")
-    assert step.status == "not_checked" and "Phase 2" in step.detail
+    r["anchor"] = {"batch_id": 1}  # what 0.3.1 and older accepted without checking it
+    report = verify_receipt(r, rpc_url="http://example.invalid")
+    assert not report.ok and [s.name for s in report.steps] == ["format"] and "anchor" in report.steps[0].detail
 
 
 def test_report_ok_ignores_not_checked_and_unavailable_only():
@@ -251,13 +251,32 @@ def test_cli_runs_as_a_module(tmp_path):
     assert "RESULT: ok" in run.stdout
 
 
+def _rpc_transport_imports(tree) -> set:
+    """ids of the import nodes inside verify._rpc_call: the one place the verifier may reach the network (Task 10,
+    only with --rpc and a receipt anchored on a chain)."""
+    allowed = set()
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.FunctionDef) and fn.name == "_rpc_call":
+            allowed.update(id(n) for n in ast.walk(fn) if isinstance(n, (ast.Import, ast.ImportFrom)))
+    return allowed
+
+
 def test_verifier_has_no_backend_or_network_imports():
     forbidden = {"app", "httpx", "requests", "urllib", "urllib3", "http", "socket", "aiohttp", "asyncio", "ssl", "websockets"}
     seen = set()
-    files = sorted((ROOT / "src" / "vottun_compliance" / "ledger").glob("*.py"))
+    # client.py is the capture SDK (Task 13), the one module that talks to the network; the verifier modules never
+    # import it at module level (test_ledger_client.test_only_the_client_module_talks_to_the_network). The only
+    # exception is the JSON-RPC transport of the anchor check, inside verify._rpc_call (and only httpx).
+    files = sorted(p for p in (ROOT / "src" / "vottun_compliance" / "ledger").glob("*.py") if p.name != "client.py")
     assert {f.name for f in files} >= {"__init__.py", "canonical.py", "merkle.py", "verify.py", "cli.py"}
     for path in files:
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        allowed = _rpc_transport_imports(tree) if path.name == "verify.py" else set()
+        assert path.name != "verify.py" or len(allowed) == 1  # exactly one import there
+        for node in ast.walk(tree):
+            if id(node) in allowed:
+                assert isinstance(node, ast.Import) and [a.name for a in node.names] == ["httpx"]
+                continue
             if isinstance(node, ast.Import):
                 seen.update(a.name.split(".")[0] for a in node.names)
             elif isinstance(node, ast.ImportFrom):
@@ -297,11 +316,13 @@ EMITTER_KEY = key_from_seed(SIGNERS["emitter"]["seed_hex"])
 LOG_KEY = key_from_seed(SIGNERS["log"]["seed_hex"])
 
 
-def make_receipt(data: dict, salt: str = "5a" * 32, emitter=EMITTER_KEY, log=LOG_KEY) -> dict:
+def make_receipt(data: dict, salt: str = "5a" * 32, emitter=EMITTER_KEY, log=LOG_KEY, event_type: str = None) -> dict:
     """A one-leaf receipt signed here with the test seeds: the independent builder for custom payloads."""
     import hmac as _hmac
 
     event = dict(GOLDEN["event"], commitment=_hmac.new(bytes.fromhex(salt), canonical_bytes(data), hashlib.sha256).hexdigest())
+    if event_type is not None:
+        event["event_type"] = event_type
     leaf = leaf_hash(canonical_bytes(event))
     cp = {"v": 1, "log_ref": event["log_ref"], "tree_size": 1, "root_hash": leaf.hex(),
           "previous_root_hash": None, "signed_at": "2026-10-30T12:10:00.456Z"}
@@ -763,3 +784,533 @@ def test_cli_with_an_unreadable_mandate_receipt(tmp_path, capsys):
     assert main(["verify", good, "--mandate-receipt", str(dup)]) == 1
     captured = capsys.readouterr()
     assert "duplicate" in captured.err.lower() and "RESULT" not in captured.out
+
+
+# ---------------------------------------------------------------------------
+# Task 34: `links` (outside the envelope) against the payload's trace (payload.data.trace)
+# ---------------------------------------------------------------------------
+
+TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736"
+OTHER_TRACE_ID = "0af7651916cd43dd8448eb211c80319c"
+LINKS = {"trace_id": TRACE_ID, "parent_ref": "span:planner-1", "artifact_ref": None, "subject_ref": None, "verdict": None}
+TRACED_DATA = {"n": 1, "trace": {"trace_id": TRACE_ID, "parent_ref": "span:planner-1"}}
+
+
+def linked_receipt(data=None, links=None) -> dict:
+    """A receipt whose payload carries a trace, with the links Vottun stores for it."""
+    r = make_receipt(copy.deepcopy(TRACED_DATA if data is None else data))
+    r["links"] = dict(LINKS if links is None else links)
+    return r
+
+
+def _failed_steps(report) -> set:
+    return {s.name for s in report.steps if s.status == "fail"}
+
+
+def test_verifier_detects_links_payload_mismatch():
+    report = verify_receipt(linked_receipt())
+    assert report.ok and statuses(report)["links"] == "pass" and report.links == "ok"
+    assert [s.name for s in report.steps] == [
+        "format", "key_ids", "envelope", "emitter_signature", "checkpoint_signature",
+        "same_log", "inclusion", "content", "links", "key_trust", "anchor",
+    ]
+
+    # the links are not signed: changing them breaks no signature, only the links step catches it
+    for field, value in (("trace_id", OTHER_TRACE_ID), ("parent_ref", "span:other"), ("parent_ref", None), ("trace_id", None)):
+        r = linked_receipt()
+        r["links"][field] = value
+        report = verify_receipt(r)
+        assert not report.ok and report.links == "mismatch", field
+        assert _failed_steps(report) == {"links"}, field
+
+    # links that claim a trace the payload does not have, and a payload trace the links leave out
+    for data, links in (
+        ({"n": 1}, None), ({"n": 1, "trace": None}, None),
+        (None, dict(LINKS, trace_id=None, parent_ref=None)),
+        ({"n": 1, "trace": "not-an-object"}, dict(LINKS, trace_id=None, parent_ref=None)),
+    ):
+        report = verify_receipt(linked_receipt(data=data, links=links))
+        assert not report.ok and report.links == "mismatch" and _failed_steps(report) == {"links"}
+
+    # links with no trace on a payload with no trace agree
+    report = verify_receipt(linked_receipt(data={"n": 1}, links=dict(LINKS, trace_id=None, parent_ref=None, verdict="approved")))
+    assert report.ok and report.links == "ok"
+
+    # without the payload (client events) or with the content erased there is nothing to compare: not_checked
+    r = linked_receipt()
+    del r["payload"]
+    r["links"]["trace_id"] = OTHER_TRACE_ID
+    report = verify_receipt(r)
+    assert report.ok and statuses(report)["links"] == "not_checked" and report.links == "not_checked"
+    assert "links" in report.not_checked
+    r = linked_receipt()
+    r["payload"] = {"erased": True}
+    report = verify_receipt(r)
+    assert report.ok and statuses(report)["links"] == "not_checked" and report.links == "not_checked"
+
+
+def test_receipt_without_links_is_reported_as_before():
+    report = verify_receipt(GOLDEN)
+    assert "links" not in statuses(report) and report.links == "not_checked"
+    assert result_line(report) == "RESULT: ok (not checked: key_trust, anchor)"
+
+
+@pytest.mark.parametrize("bad", [
+    dict(LINKS, trace_id="0" * 32), dict(LINKS, trace_id=TRACE_ID.upper()), dict(LINKS, trace_id=TRACE_ID[:-1]),
+    dict(LINKS, parent_ref="x" * 101), dict(LINKS, parent_ref=5), dict(LINKS, artifact_ref="ab"),
+    dict(LINKS, parent_ref="Ana Pérez"), dict(LINKS, parent_ref="ana@x.com"), dict(LINKS, parent_ref=""),
+    dict(LINKS, parent_ref="ref/1"), dict(LINKS, parent_ref="id\n"),
+    dict(LINKS, subject_ref="AB" * 32), dict(LINKS, verdict="maybe"), dict(LINKS, extra=1),
+    {k: v for k, v in LINKS.items() if k != "verdict"}, None, [], "links",
+])
+def test_malformed_links_fail_the_format_step(bad):
+    r = linked_receipt()
+    r["links"] = bad
+    report = verify_receipt(r)
+    assert not report.ok and [s.name for s in report.steps] == ["format"]
+
+
+def test_cli_reports_links(tmp_path, capsys):
+    good = _write(tmp_path, "linked.json", linked_receipt())
+    assert main(["verify", good]) == 0
+    out = capsys.readouterr().out
+    assert any(line.startswith("links") and "pass" in line for line in out.splitlines())
+    bad = linked_receipt()
+    bad["links"]["trace_id"] = OTHER_TRACE_ID
+    assert main(["verify", _write(tmp_path, "forged.json", bad)]) == 1
+    assert capsys.readouterr().out.splitlines()[-1] == "RESULT: FAILED"
+
+
+def test_links_are_not_confirmed_by_a_payload_that_fails_its_commitment():
+    r = linked_receipt()
+    r["payload"]["data"]["trace"]["trace_id"] = OTHER_TRACE_ID  # forged together, so they agree with each other
+    r["links"]["trace_id"] = OTHER_TRACE_ID
+    report = verify_receipt(r)
+    assert not report.ok and _failed_steps(report) == {"content"}
+    assert statuses(report)["links"] == "not_checked" and report.links == "not_checked"
+
+
+def test_opaque_parent_refs_pass_the_format_step():
+    for parent in ("span:planner-1", "aaaaaaaa-0000-4000-8000-000000000001", "00f067aa0ba902b7", "run_1.2", "x" * 100):
+        data = {"n": 1, "trace": {"trace_id": TRACE_ID, "parent_ref": parent}}
+        report = verify_receipt(linked_receipt(data=data, links=dict(LINKS, parent_ref=parent)))
+        assert report.ok and report.links == "ok", parent
+
+
+# ---------------------------------------------------------------------------
+# Task 35: artifact links (artifact.produced / decision.reviewed) against the payload
+# ---------------------------------------------------------------------------
+
+ART = "ab" * 32
+SUBJ = "cd" * 32
+NEW_ART = "ef" * 32
+_NO = {"trace_id": None, "parent_ref": None, "artifact_ref": None, "subject_ref": None, "verdict": None}
+
+
+def artifact_receipt(event_type, data, **links) -> dict:
+    r = make_receipt(copy.deepcopy(data), event_type=event_type)
+    r["links"] = dict(_NO, **links)
+    return r
+
+
+PRODUCED = {"artifact_ref": ART, "media_type": "text/markdown", "size_bytes": 10}
+APPROVED = {"subject_ref": SUBJ, "verdict": "approved", "changed_artifact_ref": None}
+CHANGED = {"subject_ref": SUBJ, "verdict": "changed", "changed_artifact_ref": NEW_ART}
+
+
+def test_verifier_checks_artifact_links_against_payload():
+    for event_type, data, links in (
+        ("artifact.produced", PRODUCED, {"artifact_ref": ART}),
+        ("decision.reviewed", APPROVED, {"subject_ref": SUBJ, "verdict": "approved"}),
+        ("decision.reviewed", CHANGED, {"subject_ref": SUBJ, "verdict": "changed", "artifact_ref": NEW_ART}),
+    ):
+        report = verify_receipt(artifact_receipt(event_type, data, **links))
+        assert report.ok and statuses(report)["links"] == "pass" and report.links == "ok", (event_type, links)
+
+
+def test_verifier_detects_artifact_links_mismatch():
+    cases = (
+        ("artifact.produced", PRODUCED, {"artifact_ref": SUBJ}),
+        ("artifact.produced", PRODUCED, {}),
+        ("artifact.produced", PRODUCED, {"artifact_ref": ART, "subject_ref": SUBJ}),
+        ("artifact.produced", PRODUCED, {"artifact_ref": ART, "verdict": "approved"}),
+        ("decision.reviewed", APPROVED, {"subject_ref": ART, "verdict": "approved"}),
+        ("decision.reviewed", APPROVED, {"subject_ref": SUBJ, "verdict": "rejected"}),
+        ("decision.reviewed", APPROVED, {"subject_ref": SUBJ, "verdict": "approved", "artifact_ref": NEW_ART}),
+        ("decision.reviewed", CHANGED, {"subject_ref": SUBJ, "verdict": "changed"}),
+        ("decision.reviewed", CHANGED, {"subject_ref": SUBJ, "verdict": "changed", "artifact_ref": ART}),
+        ("decision.reviewed", CHANGED, {"subject_ref": SUBJ, "verdict": "approved", "artifact_ref": NEW_ART}),
+        ("decision.reviewed", {"subject_ref": SUBJ}, {"subject_ref": SUBJ}),  # payload breaks the contract
+    )
+    for event_type, data, links in cases:
+        report = verify_receipt(artifact_receipt(event_type, data, **links))
+        assert not report.ok and report.links == "mismatch" and _failed_steps(report) == {"links"}, (event_type, links)
+
+
+def test_artifact_links_not_checked_without_payload_or_with_failed_commitment():
+    r = artifact_receipt("artifact.produced", PRODUCED, artifact_ref=SUBJ)
+    del r["payload"]
+    report = verify_receipt(r)
+    assert report.ok and report.links == "not_checked"
+    r = artifact_receipt("artifact.produced", PRODUCED, artifact_ref=SUBJ)
+    r["payload"] = {"erased": True}
+    report = verify_receipt(r)
+    assert report.ok and report.links == "not_checked"
+    # forged payload and links agree with each other, but the payload no longer matches its commitment
+    r = artifact_receipt("artifact.produced", PRODUCED, artifact_ref=SUBJ)
+    r["payload"]["data"]["artifact_ref"] = SUBJ
+    report = verify_receipt(r)
+    assert not report.ok and _failed_steps(report) == {"content"} and report.links == "not_checked"
+
+
+def test_artifact_fields_of_other_event_types_are_not_compared():
+    # as before Task 35: only the trace is compared for any other event type
+    r = linked_receipt(data=dict(TRACED_DATA, artifact_ref=SUBJ), links=dict(LINKS, artifact_ref=ART, verdict="approved"))
+    report = verify_receipt(r)
+    assert report.ok and report.links == "ok"
+
+
+def test_artifact_links_still_compare_the_trace():
+    data = dict(PRODUCED, trace={"trace_id": TRACE_ID, "parent_ref": "span:a"})
+    ok = artifact_receipt("artifact.produced", data, artifact_ref=ART, trace_id=TRACE_ID, parent_ref="span:a")
+    assert verify_receipt(ok).links == "ok"
+    bad = artifact_receipt("artifact.produced", data, artifact_ref=ART, trace_id=OTHER_TRACE_ID, parent_ref="span:a")
+    assert verify_receipt(bad).links == "mismatch"
+
+
+# ---------------------------------------------------------------------------
+# Task 17: signed approval (mandate.approved) — the approver's passkey signature over the mandate
+# ---------------------------------------------------------------------------
+
+import base64  # noqa: E402
+import os  # noqa: E402
+
+from cryptography.hazmat.primitives import hashes  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
+
+APPROVAL_REF = MANDATE["mandate_ref"]
+APPROVER = "user:usr_0123456789abcdef"
+NONCE = "5c" * 32
+RP_ID = "app.aiact50.com"
+
+
+def _b64u(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def _approval_challenge(mandate_ref: str, nonce: str) -> str:
+    return _b64u(hashlib.sha256(bytes.fromhex(mandate_ref) + bytes.fromhex(nonce)).digest())
+
+
+def _passkey(alg: str):
+    return ec.generate_private_key(ec.SECP256R1()) if alg == "ES256" else Ed25519PrivateKey.generate()
+
+
+def approval_data(alg: str, *, key=None, mandate_ref: str = APPROVAL_REF, nonce: str = NONCE, challenge: str = None,
+                  flags: int = 0x05, client_type: str = "webauthn.get") -> dict:
+    """The payload of a mandate.approved event, signed by a software passkey (what WebAuthn's get() returns)."""
+    key = key or _passkey(alg)
+    client_data = json.dumps({
+        "type": client_type, "challenge": challenge or _approval_challenge(mandate_ref, nonce),
+        "origin": "https://app.aiact50.com", "crossOrigin": False,
+    }).encode()
+    auth_data = hashlib.sha256(RP_ID.encode()).digest() + bytes([flags]) + (7).to_bytes(4, "big")
+    message = auth_data + hashlib.sha256(client_data).digest()
+    signature = key.sign(message, ec.ECDSA(hashes.SHA256())) if alg == "ES256" else key.sign(message)
+    spki = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    return {
+        "mandate_ref": mandate_ref, "nonce": nonce, "approver": APPROVER, "passkey_public_key": _b64u(spki),
+        "algorithm": alg, "credential_id": _b64u(os.urandom(16)), "authenticator_data": _b64u(auth_data),
+        "client_data_json": _b64u(client_data), "signature": _b64u(signature),
+    }
+
+
+def approval_receipt(data: dict, *, mandate_ref: str = APPROVAL_REF, actor: str = APPROVER) -> dict:
+    """A mandate.approved receipt whose payload matches its commitment (so only the approval step can fail)."""
+    fields = {"event_type": "mandate.approved", "mandate_ref": mandate_ref, "actor": actor, "seq": 1, "prev_hash": "0" * 64}
+    return make_log_receipts([(fields, data, "33" * 32)])[0]
+
+
+def test_verifier_checks_approver_signature():
+    for alg in ("ES256", "EdDSA"):
+        report = verify_receipt(approval_receipt(approval_data(alg)))
+        assert report.ok, [(s.name, s.status, s.detail) for s in report.steps if s.status == "fail"]
+        assert statuses(report)["approval"] == "pass" and report.approval == "ok"
+        assert [s.name for s in report.steps] == [
+            "format", "key_ids", "envelope", "emitter_signature", "checkpoint_signature",
+            "same_log", "inclusion", "content", "approval", "key_trust", "anchor",
+        ]
+
+    other_ref = hashlib.sha256(b"another mandate").hexdigest()
+    for alg in ("ES256", "EdDSA"):
+        key = _passkey(alg)
+        good = approval_data(alg, key=key)
+        other_key = approval_data(alg)["passkey_public_key"]
+        es_key = approval_data("ES256")["passkey_public_key"]
+        bad_signature = dict(good, signature=_b64u(bytes(len(base64.urlsafe_b64decode(good["signature"] + "==")))))
+        cases = {
+            "signed for another mandate": (approval_data(alg, key=key, challenge=_approval_challenge(other_ref, NONCE)), {}),
+            "payload mandate_ref is not the envelope's": (approval_data(alg, key=key, mandate_ref=other_ref), {}),
+            "envelope mandate_ref is another": (good, {"mandate_ref": other_ref}),
+            "nonce changed after signing": (dict(good, nonce="6d" * 32), {}),
+            "approver is not the actor": (good, {"actor": "user:usr_fedcba9876543210"}),
+            "another key": (dict(good, passkey_public_key=other_key), {}),
+            "key of the other algorithm": (dict(good, passkey_public_key=es_key if alg == "EdDSA" else other_key,
+                                                algorithm="EdDSA" if alg == "ES256" else "EdDSA"), {}),
+            "unsupported algorithm": (dict(good, algorithm="RS256"), {}),
+            "bad signature": (bad_signature, {}),
+            "registration, not assertion": (approval_data(alg, key=key, client_type="webauthn.create"), {}),
+            "no user verification": (approval_data(alg, key=key, flags=0x01), {}),
+            "no user presence": (approval_data(alg, key=key, flags=0x04), {}),
+            "missing field": ({k: v for k, v in good.items() if k != "credential_id"}, {}),
+            "not base64url": (dict(good, signature="not base64!"), {}),
+            "client data not JSON": (dict(good, client_data_json=_b64u(b"\xff\xfe")), {}),
+            "short authenticator data": (dict(good, authenticator_data=_b64u(b"\x05" * 20)), {}),
+        }
+        if alg == "ES256":  # ES256 means P-256: a valid signature by a key on another curve is refused
+            cases["key on P-384"] = (approval_data("ES256", key=ec.generate_private_key(ec.SECP384R1())), {})
+        for name, (data, envelope) in cases.items():
+            report = verify_receipt(approval_receipt(data, **envelope))
+            assert not report.ok and report.approval == "failed", (alg, name)
+            assert _failed_steps(report) == {"approval"}, (alg, name, [(s.name, s.detail) for s in report.steps])
+
+    # nothing to check: no payload, the content erased, a payload that fails its commitment, or a mandate.approved
+    # whose payload is not a passkey approval
+    r = approval_receipt(approval_data("ES256"))
+    del r["payload"]
+    report = verify_receipt(r)
+    assert report.ok and report.approval == "not_checked" and "approval" in report.not_checked
+    r = approval_receipt(approval_data("ES256"))
+    r["payload"] = {"erased": True}
+    assert verify_receipt(r).ok and verify_receipt(r).approval == "not_checked"
+    r = approval_receipt(approval_data("ES256"))
+    r["payload"]["data"]["nonce"] = "6d" * 32
+    report = verify_receipt(r)
+    assert not report.ok and _failed_steps(report) == {"content"} and report.approval == "not_checked"
+    report = verify_receipt(approval_receipt(dict(MANDATE_DATA)))
+    assert report.ok and report.approval == "not_checked"
+
+    # receipts of every other event type report exactly the steps they always did
+    report = verify_receipt(GOLDEN)
+    assert "approval" not in statuses(report) and report.approval == "not_checked"
+    assert result_line(report) == "RESULT: ok (not checked: key_trust, anchor)"
+
+
+# ---------------------------------------------------------------------------
+# anchor (Ledger v2, Task 10): batch proof offline, RootAnchored and rootOf with --rpc
+# ---------------------------------------------------------------------------
+
+from vottun_compliance.ledger import verify as verify_module  # noqa: E402
+
+CONTRACT = "0x" + "11" * 20
+ANCHORER = "0x" + "33" * 20
+OTHER_LEAF = "cd" * 32
+
+
+def _anchored(network: bool = True, token: bool = True) -> dict:
+    """The golden receipt in a batch of two checkpoints: it is leaf 0, the other leaf is OTHER_LEAF."""
+    r = fresh()
+    leaf = leaf_hash(canonical_bytes(r["checkpoint"]))
+    root = node_hash(leaf, bytes.fromhex(OTHER_LEAF)).hex()
+    r["anchor"] = {
+        "batch_id": 7,
+        "network": "base-sepolia" if network else None,
+        "chain_id": "84532" if network else None,
+        "tx_hash": "0x" + "ee" * 32 if network else None,
+        "block_number": 123456 if network else None,
+        "batch_root": root,
+        "batch_proof": {"leaf_index": 0, "tree_size": 2, "path": [OTHER_LEAF]},
+        "timestamp_token": "dHNyOnRva2Vu" if token else None,
+        "timestamp_qualified": False if token else None,
+    }
+    return r
+
+
+def _word(value) -> str:
+    return (value if isinstance(value, str) else "%x" % value).rjust(64, "0")
+
+
+class FakeRpc:
+    """JSON-RPC answers of a chain where the receipt's batch was anchored. Edit the fields to break one thing."""
+
+    def __init__(self, r: dict):
+        a = r["anchor"]
+        self.chain_id = int(a["chain_id"])
+        self.status = "0x1"
+        self.block = a["block_number"]
+        self.event_root = a["batch_root"]
+        self.event_batch = a["batch_id"]
+        self.stored_root = a["batch_root"]
+        self.address = CONTRACT
+        self.found = True
+        self.calls: list = []
+        self.boom = None
+
+    def __call__(self, url, method, params):
+        self.calls.append((url, method, params))
+        if self.boom is not None:
+            raise self.boom
+        if method == "eth_chainId":
+            return hex(self.chain_id)
+        if method == "eth_getTransactionReceipt":
+            if not self.found:
+                return None
+            return {"status": self.status, "blockNumber": hex(self.block), "logs": [
+                {"address": "0x" + "44" * 20, "topics": ["0x" + "55" * 32], "data": "0x"},  # another contract's event
+                {"address": self.address,
+                 "topics": [verify_module.ROOT_ANCHORED_TOPIC, "0x" + _word(self.event_batch), "0x" + _word(ANCHORER[2:])],
+                 "data": "0x" + self.event_root + _word(2) + _word(1_700_000_000)},
+            ]}
+        if method == "eth_call":
+            assert params[0]["to"].lower() == self.address.lower()
+            assert params[0]["data"] == verify_module.ROOT_OF_SELECTOR + _word(self.event_batch)
+            return "0x" + self.stored_root
+        raise AssertionError("unexpected method %s" % method)
+
+
+@pytest.fixture
+def rpc(monkeypatch):
+    def install(r):
+        fake = FakeRpc(r)
+        monkeypatch.setattr(verify_module, "_rpc_call", fake)
+        return fake
+
+    return install
+
+
+def anchor_step(report):
+    return next(s for s in report.steps if s.name == "anchor")
+
+
+def test_verify_rejects_batch_proof_for_other_root():
+    r = _anchored()
+    r["anchor"]["batch_root"] = node_hash(bytes.fromhex(OTHER_LEAF), bytes.fromhex(OTHER_LEAF)).hex()
+    report = verify_receipt(r)
+    assert not report.ok and report.anchor == "failed"
+    assert anchor_step(report).status == "fail" and "batch proof" in anchor_step(report).detail
+    # and the same with another leaf position or tree size
+    for key, value in (("leaf_index", 1), ("tree_size", 3)):
+        moved = _anchored()
+        moved["anchor"]["batch_proof"][key] = value
+        assert verify_receipt(moved).anchor == "failed"
+    other_path = _anchored()  # a proof that does not lead this checkpoint to the root
+    other_path["anchor"]["batch_proof"]["path"] = ["ab" * 32]
+    assert verify_receipt(other_path).anchor == "failed"
+
+
+def test_anchor_proof_checks_offline_and_chain_is_not_checked_without_rpc():
+    report = verify_receipt(_anchored())
+    assert report.ok and report.anchor == "not_checked"
+    step = anchor_step(report)
+    assert step.status == "not_checked" and "batch 7" in step.detail and "--rpc" in step.detail
+    assert report.not_checked == ["key_trust", "anchor"]
+
+
+def test_timestamp_only_anchor_is_not_checked_even_with_rpc(rpc):
+    r = _anchored(network=False)
+    fake = rpc(_anchored())
+    report = verify_receipt(r, rpc_url="http://rpc.example.invalid")
+    assert report.ok and report.anchor == "not_checked" and fake.calls == []
+    assert "RFC 3161" in anchor_step(report).detail and "SHA-256" in anchor_step(report).detail
+
+
+def test_anchor_with_rpc_matches_the_chain(rpc):
+    r = _anchored()
+    fake = rpc(r)
+    report = verify_receipt(r, rpc_url="http://rpc.example.invalid")
+    assert report.ok and report.anchor == "ok", anchor_step(report).detail
+    assert CONTRACT in anchor_step(report).detail and "123456" in anchor_step(report).detail
+    assert [m for _, m, _ in fake.calls] == ["eth_chainId", "eth_getTransactionReceipt", "eth_call"]
+    assert fake.calls[1][2] == [r["anchor"]["tx_hash"]]
+    pinned = verify_receipt(r, rpc_url="http://rpc.example.invalid", anchor_contract="0x" + "11" * 20)
+    assert pinned.anchor == "ok"
+    assert verify_receipt(r, rpc_url="http://rpc.example.invalid", anchor_contract="0x" + "99" * 20).anchor == "failed"
+
+
+@pytest.mark.parametrize("breakage", [
+    "chain_id", "status", "block", "event_root", "event_batch", "stored_root", "not_found",
+])
+def test_anchor_with_rpc_fails_when_the_chain_disagrees(rpc, breakage):
+    r = _anchored()
+    fake = rpc(r)
+    if breakage == "chain_id":
+        fake.chain_id = 8453
+    elif breakage == "status":
+        fake.status = "0x0"
+    elif breakage == "block":
+        fake.block += 1
+    elif breakage == "event_root":
+        fake.event_root = "ab" * 32
+    elif breakage == "event_batch":
+        fake.event_batch = 8
+    elif breakage == "stored_root":
+        fake.stored_root = "ab" * 32
+    else:
+        fake.found = False
+    report = verify_receipt(r, rpc_url="http://rpc.example.invalid")
+    assert not report.ok and report.anchor == "failed", breakage
+
+
+def test_anchor_rpc_unreachable_is_not_checked(rpc):
+    r = _anchored()
+    fake = rpc(r)
+    fake.boom = OSError("connection refused")
+    report = verify_receipt(r, rpc_url="http://rpc.example.invalid")
+    assert report.ok and report.anchor == "not_checked" and "OSError" in anchor_step(report).detail
+
+
+def test_anchor_format_is_strict():
+    for mutate in (
+        lambda a: a.__setitem__("extra", 1),
+        lambda a: a.pop("timestamp_qualified"),
+        lambda a: a.__setitem__("tx_hash", None),  # a network anchor needs its transaction
+        lambda a: a.__setitem__("chain_id", 84532),  # a decimal string, as stored
+        lambda a: a.__setitem__("batch_root", "AB" * 32),
+        lambda a: a["batch_proof"].__setitem__("path", ["xyz"]),
+        lambda a: a["batch_proof"].__setitem__("extra", 1),
+        lambda a: a.__setitem__("batch_id", 0),
+        lambda a: a.__setitem__("timestamp_qualified", None),  # a token says whether it is qualified
+    ):
+        r = _anchored()
+        mutate(r["anchor"])
+        report = verify_receipt(r)
+        assert not report.ok and report.steps[0].name == "format", r["anchor"]
+    neither = _anchored(network=False, token=False)  # neither a chain nor a seal: not an anchor
+    assert verify_receipt(neither).steps[0].status == "fail"
+    assert verify_receipt(_anchored(network=True, token=False)).ok  # a network anchor without a seal is fine
+
+
+def test_anchor_constants_are_the_contract_ones():
+    # keccak256("RootAnchored(uint64,bytes32,uint32,address,uint256)") and the first 4 bytes of keccak256("rootOf(uint64)"),
+    # computed with eth_utils (the backend test checks them again against keccak)
+    assert verify_module.ROOT_ANCHORED_TOPIC == "0xc247fa6fe8eb9b9798816c9a8e28a867c8490780ef782904164366ae70ab53b8"
+    assert verify_module.ROOT_OF_SELECTOR == "0x9d7384d9"
+
+
+def test_cli_rpc_checks_the_anchor(tmp_path, capsys, rpc):
+    r = _anchored()
+    rpc(r)
+    path = tmp_path / "anchored.json"
+    path.write_text(json.dumps(r), encoding="utf-8")
+    assert main(["verify", str(path), "--rpc", "http://rpc.example.invalid", "--anchor-contract", CONTRACT]) == 0
+    out = capsys.readouterr().out
+    assert out.splitlines()[-1] == "RESULT: ok (not checked: key_trust)"
+    assert any(line.startswith("anchor") and " pass " in line for line in out.splitlines())
+    assert main(["verify", str(path), "--rpc", "http://rpc.example.invalid", "--anchor-contract", "0x" + "99" * 20]) == 1
+    capsys.readouterr()
+    assert main(["verify", str(path)]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "RESULT: ok (not checked: key_trust, anchor)"
+
+
+def test_verifying_without_rpc_never_calls_the_rpc(tmp_path, capsys, monkeypatch):
+    """Even an anchored receipt is verified offline unless --rpc is given (the RPC transport is never called)."""
+    def no_network(*args):
+        raise AssertionError("the RPC was called without --rpc")
+
+    monkeypatch.setattr(verify_module, "_rpc_call", no_network)
+    for r in (_anchored(), _anchored(network=False), fresh()):
+        path = tmp_path / "r.json"
+        path.write_text(json.dumps(r), encoding="utf-8")
+        assert main(["verify", str(path)]) == 0
+        assert capsys.readouterr().out.splitlines()[-1] == "RESULT: ok (not checked: key_trust, anchor)"
+    assert verify_receipt(_anchored(network=False), rpc_url="http://rpc.example.invalid").ok  # no chain to ask
