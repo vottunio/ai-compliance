@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased: Ledger phase 3 final fix wave (sdk-python 0.3.2, sdk-typescript 0.4.0, ledger-mcp-proxy 0.1.0, none published yet)
+## Unreleased: Ledger phase 3 final fix wave (sdk-python 0.3.2 published on PyPI on 2026-12-03; sdk-typescript 0.4.0 and ledger-mcp-proxy 0.1.0 not published yet)
 
 ### Changed (can refuse what was accepted before)
 - Base URL: both SDKs (`init_store` / `initStore`, `LedgerClient`), `vottun-ledger init --base-url` and the proxy's
@@ -50,7 +50,7 @@
 - `"private": true` and `"license": "UNLICENSED"` until the legal review. Publishing (Apache-2.0) is a later step.
 - It depends on `@vottunio/ai-compliance` `^0.4.0`, which must be published first.
 
-## sdk-python 0.3.2 (not published yet)
+## sdk-python 0.3.2 (published on PyPI on 2026-12-03, the first PyPI release)
 
 ### Added: verifier: anchors of batched checkpoints (Ledger v2, Task 10)
 - A receipt's `anchor` is now validated instead of being reported as "arrives in Phase 2". Shape (exact fields):
