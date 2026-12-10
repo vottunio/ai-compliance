@@ -1,13 +1,18 @@
 {
   "name": "vottun-ai-compliance-mcp",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "MCP server exposing Vottun AI Compliance tools (certify/verify/detect/get_certificate).",
   "license": "MIT",
   "type": "module",
   "main": "index.js",
+  "bin": {
+    "vottun-ai-compliance-mcp": "index.js"
+  },
   "scripts": {
     "start": "node index.js",
-    "start:http": "node server.js"
+    "start:http": "node server.js",
+    "prepack": "node -e \"require('fs').copyFileSync('../SKILL.md','SKILL.md')\"",
+    "postpack": "node -e \"require('fs').rmSync('SKILL.md',{force:true})\""
   },
   "engines": {
     "node": ">=18"

@@ -1,11 +1,16 @@
 import * as z from "zod/v4";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const skillMd = readFileSync(join(__dirname, "..", "SKILL.md"), "utf-8");
+// Inside the npm package SKILL.md sits next to this file (copied by prepack);
+// in the repo and in the Docker image it lives one level up.
+const skillPath = existsSync(join(__dirname, "SKILL.md"))
+  ? join(__dirname, "SKILL.md")
+  : join(__dirname, "..", "SKILL.md");
+const skillMd = readFileSync(skillPath, "utf-8");
 
 const apiBaseUrl = process.env.AIACT50_API_BASE_URL || "https://app.aiact50.com/api";
 const apiKey = process.env.AIACT50_API_KEY || process.env.SMITHERY_API_KEY || "";
