@@ -40,6 +40,8 @@ Determine the content type to select the correct tool and parameters:
 | Check if content already has a watermark  | `detect_watermark`    |
 | Retrieve full certificate details         | `get_certificate`     |
 
+For the AI Ledger (decisions, receipts, mandates, control coverage) see [AI Ledger tools](#ai-ledger-tools) below.
+
 ## Tool reference
 
 ### `certify_content`
@@ -109,3 +111,70 @@ C2PA is an **ally** in the compliance stack, not a competing standard. AI Act 50
 - **L2** — C2PA manifest (content provenance metadata)
 - **L3** — Blockchain anchor (immutable on-chain record)
 - **L4** — Certificate registry (queryable via API)
+
+## AI Ledger tools
+
+The AI Ledger keeps a signed, append-only log of what your AI systems did and of the human decisions about them. These
+tools need a Ledger API key and an activation: `VOTTUN_LEDGER_API_KEY` and `VOTTUN_ACTIVATION_ID` in the local server,
+the `X-API-Key` and `X-Activation-Id` headers in the remote one (`activation_id` as an argument overrides it).
+`verify_receipt` with a receipt needs neither.
+
+| Action                                                        | Tool                   |
+|---------------------------------------------------------------|------------------------|
+| A person approved, rejected or changed an AI output elsewhere | `record_decision`      |
+| Get the signed receipt of a Ledger event                      | `get_receipt`          |
+| Check a receipt without trusting Vottun's servers             | `verify_receipt`       |
+| Before an autonomous action: is it inside the mandate?        | `check_mandate`        |
+| Which ISO 42001 / AI Act / NIST AI RMF controls have evidence | `get_control_coverage` |
+
+### `record_decision`
+
+Record a human decision taken in another system (ServiceNow, Jira, Teams, Slack, API) about something identified by
+its SHA-256. Vottun signs it as a `decision.reviewed` event; `decided_by` is stored only as a pseudonym. Needs
+`ledger:write`. Retrying with the same `source` and `external_ref` is safe (`duplicate: true`).
+
+```
+record_decision({
+  system_slug: "loan-bot", subject_ref: "<sha256 of the reviewed output>", verdict: "approved",
+  decided_by: "ana@example.com", source: "jira", external_ref: "PROJ-123"
+})
+```
+
+`verdict: "changed"` requires `changed_artifact_ref` (SHA-256 of the new version).
+
+### `get_receipt`
+
+```
+get_receipt({ event_id: "<event uuid>" })
+```
+
+Returns the receipt (no payload). `receipt_not_ready` means no checkpoint covers the event yet: ask again later.
+
+### `verify_receipt`
+
+```
+verify_receipt({ event_id: "<event uuid>" })      // fetch, then verify
+verify_receipt({ receipt: <receipt JSON> })       // verify what you already have
+```
+
+Runs every check locally (signatures, Merkle inclusion, payload commitment, links, passkey approval, key trust, anchor).
+`ok: true` means no step failed; read `not_checked` to see what was not verified (for example `key_trust` or `anchor`).
+Key trust uses the keys Vottun publishes; add your own emitter key with `trusted_key_ids` for a log in client mode.
+
+### `check_mandate`
+
+Call it before an AI system acts on its own. Read only.
+
+```
+check_mandate({ system_slug: "payments", action: "refund", values: { amount_eur: 1200 } })
+```
+
+Act only if `within_mandate` is true. `breaches` says which rule failed; `unchecked` lists what could not be judged.
+
+### `get_control_coverage`
+
+```
+get_control_coverage({ framework: "iso_42001", date_from: "2026-11-01", date_to: "2026-11-30" })
+```
+
+Per control: `evidenced`, `partial`, `missing` or `not_mapped`, with event counts and open gaps.
