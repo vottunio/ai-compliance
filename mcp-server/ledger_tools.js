@@ -83,8 +83,8 @@ const HINTS = {
     404: "This Ledger server does not offer POST /api/v1/ledger/mandates/check yet.",
   },
   get_control_coverage: {
-    401: "GET /api/v1/compliance/coverage accepts only a dashboard login (a JWT with the role compliance_officer, admin "
-      + "or super_admin), not a Ledger API key, on the current Ledger server.",
+    401: "The Ledger did not accept the API key: send a valid Ledger API key with ledger:read or ledger:write "
+      + "(older Ledger servers accept only a dashboard login on this route).",
   },
 };
 

@@ -155,7 +155,7 @@ test("get_control_coverage explains a 401 from the dashboard-only route", async 
   assert.equal(result.isError, true);
   assert.equal(result.structuredContent.error, "AUTH_REQUIRED");
   assert.match(result.content[0].text, /^Ledger API error 401 \(AUTH_REQUIRED\): Authentication required /);
-  assert.match(result.structuredContent.hint, /JWT/);
+  assert.match(result.structuredContent.hint, /ledger:read/);
   await client.close();
 });
 

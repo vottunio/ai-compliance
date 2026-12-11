@@ -27,7 +27,7 @@ AI Ledger. Every tool carries a `title` and `readOnlyHint` / `destructiveHint` a
 | `get_receipt` | `GET /api/v1/ledger/receipts/{event_id}` | Ledger API key (`ledger:read`) |
 | `verify_receipt` | runs locally (fetches `GET /api/v1/ledger/public-keys`, public) | nothing with a receipt; the key with an `event_id` |
 | `check_mandate` | `POST /api/v1/ledger/mandates/check` | Ledger API key (`ledger:read`) |
-| `get_control_coverage` | `GET /api/v1/compliance/coverage` | see the note below |
+| `get_control_coverage` | `GET /api/v1/compliance/coverage` | Ledger API key (`ledger:read`) |
 
 - `record_decision`: a person approved, rejected or changed something (its SHA-256) in ServiceNow, Jira, Teams, Slack
   or an API; Vottun signs it as a `decision.reviewed` event. Idempotent by `(source, external_ref)`.
@@ -41,8 +41,6 @@ AI Ledger. Every tool carries a `title` and `readOnlyHint` / `destructiveHint` a
   big integers and decimals exact.
 - `check_mandate`: whether an action is inside the current mandate of an AI system (read only).
 - `get_control_coverage`: per control of ISO/IEC 42001, the AI Act or NIST AI RMF, whether the Ledger holds evidence.
-  On the current Ledger server this route accepts only a dashboard login (JWT, role `compliance_officer`, `admin` or
-  `super_admin`), so a Ledger API key gets a 401; the tool says so.
 
 Refusals of the Ledger come back as tool errors (`isError: true`) with `structuredContent: {error, message, status}`,
 `error` being the Ledger's code (`receipt_not_ready`, `missing_permission`, `validation_error`...). A missing key is
