@@ -22,6 +22,43 @@
 - `prepublishOnly` cleans `dist/` before building (both TS packages); 0.x framework peers/extras get a `<1` ceiling;
   the usage-event schema declares `$schema` and `$id`; `sdk-python/build/` removed.
 
+## mcp-server 0.4.0 (not published yet)
+
+### Added: AI Ledger tools
+- Five tools next to the 11 AIACT50 ones (16 in all):
+  - `record_decision` -> `POST /api/v1/ledger/decisions` (`ledger:write`): a human decision taken in another system,
+    signed by Vottun as `decision.reviewed`; idempotent by `(source, external_ref)`.
+  - `get_receipt` -> `GET /api/v1/ledger/receipts/{event_id}?activationId=...`.
+  - `verify_receipt`: verifies a receipt locally. New module `ledger_verify.js`, a port of the Python SDK's
+    `verify_receipt` (`verify.py`, `canonical.py`, `merkle.py`): same steps, step names, statuses and details, Ed25519 /
+    ECDSA P-256 / HMAC from `node:crypto`, no new dependency. Key trust against `GET /api/v1/ledger/public-keys`
+    (fetched without the API key, cached 5 minutes) or the `public_keys` given; `trusted_key_ids` adds more;
+    `rpc_url` (local server only) checks an on-chain anchor. A receipt given as JSON text keeps big integers and
+    decimals exact, like Python's `json.loads`; duplicate keys are refused, like `vottun-ledger verify`.
+  - `check_mandate` -> `POST /api/v1/ledger/mandates/check` (read only).
+  - `get_control_coverage` -> `GET /api/v1/compliance/coverage`. That route accepts only a dashboard JWT on the
+    current server: an API key gets a 401, which the tool explains.
+- API key and activation: stdio reads `VOTTUN_LEDGER_API_KEY`, `VOTTUN_ACTIVATION_ID` and `VOTTUN_LEDGER_BASE_URL`
+  (https only; plain http only for localhost). The remote server reads `X-API-Key` (or `Authorization: Bearer`) and
+  `X-Activation-Id` from each request: no key is kept between requests or sessions, logged or returned. In both, an
+  `activation_id` argument overrides the activation. Redirects are refused (the key would follow them).
+- Errors: the Ledger's refusals become tool errors (`isError: true`, `structuredContent: {error, message, status}`);
+  a missing key or activation is `missing_api_key` / `missing_activation_id` and sends nothing.
+
+### Changed
+- Every tool (the 11 existing ones too) has a `title` and `readOnlyHint` / `destructiveHint` annotations.
+- The server reports its package version (was a fixed `0.1.0`).
+- `server.js` builds its app with the new `http_app.js` (same routes and behaviour) and logs the port it really
+  listens on.
+
+### Packaging and tests
+- `files` in package.json: the package ships only the server modules, `SKILL.md` and `README.md` (not the tests).
+- `mcp-server/.gitattributes` keeps the JS files LF on checkout (`core.autocrlf=true` would put a CR in the `#!` line of
+  `index.js` and break `npx` on Linux and macOS).
+- `npm test` (`node:test`): the JS verifier against the Python one on 89 receipts built with the Python SDK's test
+  helpers (`test/fixtures/make_ledger_fixtures.py`), each tool with a mocked fetch, two remote sessions with different
+  keys at the same time, and a real start of `index.js` and `server.js` listing the 16 tools.
+
 ## ledger-mcp-proxy 0.1.0 (not published yet)
 
 ### Added — MCP proxy for the AI Ledger (Ledger v2, Task 33)

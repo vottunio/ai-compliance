@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { registerLedgerTools, stdioLedgerOptions } from "./ledger_tools.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // Inside the npm package SKILL.md sits next to this file (copied by prepack);
@@ -11,6 +12,7 @@ const skillPath = existsSync(join(__dirname, "SKILL.md"))
   ? join(__dirname, "SKILL.md")
   : join(__dirname, "..", "SKILL.md");
 const skillMd = readFileSync(skillPath, "utf-8");
+export const SERVER_VERSION = JSON.parse(readFileSync(join(__dirname, "package.json"), "utf-8")).version;
 
 const apiBaseUrl = process.env.AIACT50_API_BASE_URL || "https://app.aiact50.com/api";
 const apiKey = process.env.AIACT50_API_KEY || process.env.SMITHERY_API_KEY || "";
@@ -120,11 +122,16 @@ async function apiRequest({ method, path, jsonBody, query }) {
   }
 }
 
-export function createMcpServer() {
+/**
+ * The MCP server with the AIACT50 tools and the AI Ledger tools.
+ * `options.ledger`: where the Ledger tools take the API key and the activation from (ledger_tools.js):
+ * stdioLedgerOptions(env) for one local user (the default), remoteLedgerOptions(env) for the shared HTTP server.
+ */
+export function createMcpServer(options = {}) {
   const server = new McpServer({
     name: "vottun-ai-compliance",
-    version: "0.1.0",
-    description: "MCP wrapper for Vottun AI Compliance backend endpoints"
+    version: SERVER_VERSION,
+    description: "MCP wrapper for Vottun AI Compliance backend endpoints and the AI Ledger"
   });
 
   server.registerResource(
@@ -143,6 +150,8 @@ export function createMcpServer() {
   server.registerTool(
     "certify_content",
     {
+      title: "Certify AI-generated content",
+      annotations: { title: "Certify AI-generated content", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       description: "Certify AI-generated text content on-chain (via /v1/certify). Server computes hashes and applies watermarking.",
       inputSchema: z
         .object({
@@ -218,6 +227,8 @@ export function createMcpServer() {
   server.registerTool(
     "certify_batch",
     {
+      title: "Certify a batch of AI-generated content",
+      annotations: { title: "Certify a batch of AI-generated content", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       description: "Certify multiple items in one on-chain transaction (via /v1/batch).",
       inputSchema: z.object({
         items: z.array(
@@ -251,6 +262,8 @@ export function createMcpServer() {
   server.registerTool(
     "verify_certificate",
     {
+      title: "Verify a certificate",
+      annotations: { title: "Verify a certificate", readOnlyHint: true, openWorldHint: true },
       description: "Verify a certificate by cert id (vtn_...) or a 64-char content hash (via /v1/verify/{id_or_hash}). Public (no auth).",
       inputSchema: z.object({
         id_or_hash: z.string().describe("Certificate id (vtn_...) or content hash (64-char hex)")
@@ -272,6 +285,8 @@ export function createMcpServer() {
   server.registerTool(
     "detect_watermark",
     {
+      title: "Detect watermarks and provenance marks",
+      annotations: { title: "Detect watermarks and provenance marks", readOnlyHint: true, openWorldHint: true },
       description:
         "Unified detect (Phase 3): text or image via /v1/detect. Returns watermark, C2PA, SynthID, marking_signals.",
       inputSchema: z
@@ -316,6 +331,8 @@ export function createMcpServer() {
   server.registerTool(
     "wrap_content",
     {
+      title: "Sign an image with a C2PA manifest",
+      annotations: { title: "Sign an image with a C2PA manifest", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       description:
         "C2PA wrap/sign image without full certify+anchor (POST /v1/wrap). Free testnet: 10 ops/IP; production requires API key (AIACT50_API_KEY) or x402 (AIACT50_PRIVATE_KEY).",
       inputSchema: z.object({
@@ -351,6 +368,8 @@ export function createMcpServer() {
   server.registerTool(
     "get_composition_record",
     {
+      title: "Get a composite's ingredient tree",
+      annotations: { title: "Get a composite's ingredient tree", readOnlyHint: true, openWorldHint: true },
       description: "Fetch composite ingredient tree for a certified composite (GET /v1/composition/{cert_id}).",
       inputSchema: z.object({
         cert_id: z.string().describe("Composite certificate id (vtn_...)")
@@ -371,6 +390,8 @@ export function createMcpServer() {
   server.registerTool(
     "get_inclusion_proof",
     {
+      title: "Get a certificate's Merkle inclusion proof",
+      annotations: { title: "Get a certificate's Merkle inclusion proof", readOnlyHint: true, openWorldHint: true },
       description: "Export Merkle inclusion proof for a privately anchored certificate (Config B/D). Requires API key.",
       inputSchema: z.object({
         cert_id: z.string().describe("Certificate id (vtn_...)")
@@ -397,6 +418,8 @@ export function createMcpServer() {
   server.registerTool(
     "get_audit_coverage",
     {
+      title: "Get the Article 50 coverage matrix",
+      annotations: { title: "Get the Article 50 coverage matrix", readOnlyHint: true, openWorldHint: true },
       description: "Article 50 coverage matrix: marking / robustness / demonstrability per configuration.",
       inputSchema: z.object({
         days: z.number().optional().describe("Lookback days (default 30)")
@@ -424,6 +447,8 @@ export function createMcpServer() {
   server.registerTool(
     "sample_audit",
     {
+      title: "Draw a reproducible audit sample",
+      annotations: { title: "Draw a reproducible audit sample", readOnlyHint: true, openWorldHint: true },
       description: "Reproducible random audit sample with proof references (POST /v1/audit/sampling).",
       inputSchema: z.object({
         sample_size: z.number().optional(),
@@ -457,6 +482,8 @@ export function createMcpServer() {
   server.registerTool(
     "audit_export",
     {
+      title: "Export the audit bundle",
+      annotations: { title: "Export the audit bundle", readOnlyHint: true, openWorldHint: true },
       description: "Mode-aware audit export JSON bundle (GET /v1/audit/export?format=json).",
       inputSchema: z.object({
         format: z.enum(["json", "csv", "pdf"]).optional(),
@@ -488,6 +515,8 @@ export function createMcpServer() {
   server.registerTool(
     "get_certificate",
     {
+      title: "Get certificate details",
+      annotations: { title: "Get certificate details", readOnlyHint: true, openWorldHint: true },
       description: "Get certificate details by certificate id (via /v1/certs/{cert_id}). Requires AIACT50_API_KEY (API key only).",
       inputSchema: z.object({
         certificate_id: z.string().describe("Certificate id (cert_id) to fetch")
@@ -517,6 +546,10 @@ export function createMcpServer() {
       };
     }
   );
+
+  registerLedgerTools(server, options.ledger ?? stdioLedgerOptions(process.env), {
+    userAgent: `vottun-ai-compliance-mcp/${SERVER_VERSION}`
+  });
 
   return server;
 }

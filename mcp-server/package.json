@@ -1,18 +1,30 @@
 {
   "name": "vottun-ai-compliance-mcp",
-  "version": "0.3.0",
-  "description": "MCP server exposing Vottun AI Compliance tools (certify/verify/detect/get_certificate).",
+  "version": "0.4.0",
+  "description": "MCP server exposing Vottun AI Compliance tools (certify/verify/detect/get_certificate) and the AI Ledger tools (record_decision, get_receipt, verify_receipt, check_mandate, get_control_coverage).",
   "license": "MIT",
   "type": "module",
   "main": "index.js",
   "bin": {
     "vottun-ai-compliance-mcp": "index.js"
   },
+  "files": [
+    "index.js",
+    "server.js",
+    "http_app.js",
+    "server_core.js",
+    "ledger_api.js",
+    "ledger_tools.js",
+    "ledger_verify.js",
+    "SKILL.md",
+    "README.md"
+  ],
   "scripts": {
     "start": "node index.js",
     "start:http": "node server.js",
     "prepack": "node -e \"require('fs').copyFileSync('../SKILL.md','SKILL.md')\"",
-    "postpack": "node -e \"require('fs').rmSync('SKILL.md',{force:true})\""
+    "postpack": "node -e \"require('fs').rmSync('SKILL.md',{force:true})\"",
+    "test": "node --test test/ledger_verify.test.js test/ledger_tools.test.js test/remote_sessions.test.js test/start.test.js"
   },
   "engines": {
     "node": ">=18"
